@@ -50,7 +50,7 @@ class Model(nn.Module):
         )
         self.w_raw_in = nn.Linear(FLAGS.model_size, FLAGS.model_size)
 
-        encoder_layer = TransformerEncoderLayer(d_model=FLAGS.model_size, nhead=8, relative_positional=True, relative_positional_distance=100, dim_feedforward=3072, dropout=FLAGS.dropout)
+        encoder_layer = TransformerEncoderLayer(d_model=FLAGS.model_size, nhead=8, relative_positional=True, relative_positional_distance=100, dim_feedforward=1536, dropout=FLAGS.dropout)
         self.transformer = nn.TransformerEncoder(encoder_layer, FLAGS.num_layers)
         self.w_out = nn.Linear(FLAGS.model_size, num_outs)
 
@@ -83,3 +83,73 @@ class Model(nn.Module):
         else:
             return self.w_out(x)
 
+from mamba_ssm.models.mixer_seq_simple import create_block
+class MambaModel(nn.Module):
+    def __init__(self, num_features, num_outs, num_aux_outs=None):
+        super().__init__()
+        
+        num_layer = 4
+        num_state = 16
+        num_conv = 4
+        expand = 2
+
+        # input in
+        self.conv_blocks = nn.Sequential(
+            ResBlock(8, FLAGS.model_size, 2),
+            ResBlock(FLAGS.model_size, FLAGS.model_size, 2),
+            ResBlock(FLAGS.model_size, FLAGS.model_size, 2),
+        )
+        self.w_raw_in = nn.Linear(FLAGS.model_size, FLAGS.model_size)
+
+        # mamba 
+        mamba_kwargs = {
+          'd_state': num_state,
+          'd_conv': num_conv,
+          'expand': expand,
+        }
+        
+        self.layers = nn.ModuleList([
+            create_block(
+                layer_idx=i,
+                d_intermediate=0,
+                d_model=FLAGS.model_size,
+                device='cuda',
+                ssm_cfg=mamba_kwargs,
+            ) for i in range(num_layer)
+        ])
+
+        # output 
+        self.w_out = nn.Linear(FLAGS.model_size, num_outs)
+
+        self.has_aux_out = num_aux_outs is not None
+        if self.has_aux_out:
+            self.w_aux = nn.Linear(FLAGS.model_size, num_aux_outs)
+
+    def forward(self, x_feat, x_raw, session_ids):
+        # x shape is (batch, time, electrode)
+
+        if self.training:
+            r = random.randrange(8)
+            if r > 0:
+                x_raw[:,:-r,:] = x_raw[:,r:,:] # shift left r
+                x_raw[:,-r:,:] = 0
+
+        x_raw = x_raw.transpose(1,2) # put channel before time for conv
+        x_raw = self.conv_blocks(x_raw)
+        x_raw = x_raw.transpose(1,2)
+        x_raw = self.w_raw_in(x_raw)
+
+        x = x_raw
+
+        # x = x.transpose(0,1) # put time first
+        residual = None
+        for layer in self.layers:
+            x, residual = layer(
+                x, residual, inference_params=None
+            )
+        # x = x.transpose(0,1)
+
+        if self.has_aux_out:
+            return self.w_out(x), self.w_aux(x)
+        else:
+            return self.w_out(x)
