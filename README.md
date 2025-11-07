@@ -92,6 +92,12 @@ curl https://github.com/mozilla/DeepSpeech/releases/download/v0.6.1/lm.binary
 
 Pre-trained model weights can be downloaded from <https://doi.org/10.5281/zenodo.7183877>.
 
+Installing Mamba
+```
+conda install -c nvidia cuda-toolkit=11.8
+pip install mamba-ssm==2.2.2 transformers==4.44.0 numpy==1.26.1
+```
+
 To train a model, run
 ```
 python recognition_model.py --output_directory "./models/recognition_model/"

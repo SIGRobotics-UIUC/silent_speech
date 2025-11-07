@@ -10,11 +10,13 @@ import tqdm
 import torch
 from torch import nn
 import torch.nn.functional as F
+from torchsummary import summary
+from datetime import datetime
 
 from read_emg import EMGDataset, SizeAwareSampler
 from architecture import Model, MambaModel
 from data_utils import combine_fixed_length, decollate_tensor
-
+import wandb
 from absl import flags
 FLAGS = flags.FLAGS
 flags.DEFINE_boolean('debug', False, 'debug')
@@ -27,6 +29,7 @@ flags.DEFINE_string('start_training_from', None, 'start training from this model
 flags.DEFINE_float('l2', 0, 'weight decay')
 flags.DEFINE_string('evaluate_saved', None, 'run evaluation on given model file')
 flags.DEFINE_boolean('use_mamba', False, 'use mamba?')
+flags.DEFINE_string('run_name', "mamba-training", 'wandb run name')
 
 def get_model():
     return MambaModel if FLAGS.use_mamba else Model
@@ -63,8 +66,20 @@ def test(model, testset, device):
         for r,p in zip(references, predictions):
             f.write(r + '\t' + p + '\n')
 
+    wer = jiwer.wer(references, predictions)
+    wandb.log({'eval/wer': wer})
+
+    # Create a W&B Table
+    table = wandb.Table(columns=["Prediction", "Ground Truth"])
+
+    # Fill the table
+    for pred, gt in zip(predictions[::5], references[::5]):  # Log every 5th example
+        table.add_data(pred, gt)
+
+    wandb.log({'eval/prediction_examples': table})
+
     model.train()
-    return jiwer.wer(references, predictions)
+    return wer
 
 
 def train_model(trainset, devset, device, n_epochs=200):
@@ -73,6 +88,16 @@ def train_model(trainset, devset, device, n_epochs=200):
 
     n_chars = len(devset.text_transform.chars)
     model = get_model()(devset.num_features, n_chars+1).to(device)
+
+    wandb.init(
+        project="SigRobotics-BCI",
+        entity="daihung-che",
+        id=FLAGS.run_name,
+        config={
+          "args": {name: getattr(FLAGS, name) for name in FLAGS},
+          "model_args": model.model_kwargs
+        },
+    )
 
     if FLAGS.start_training_from is not None:
         state_dict = torch.load(FLAGS.start_training_from, map_location=torch.device(device))
@@ -116,11 +141,14 @@ def train_model(trainset, devset, device, n_epochs=200):
                 optim.zero_grad()
 
             batch_idx += 1
+            wandb.log({'train/loss': loss.item(), 'train/lr': optim.param_groups[0]['lr'], 'train/batch_idx': batch_idx})
+
         train_loss = np.mean(losses)
         val = test(model, devset, device)
         lr_sched.step()
         logging.info(f'finished epoch {epoch_idx+1} - training loss: {train_loss:.4f} validation WER: {val:.2f}')
         torch.save(model.state_dict(), os.path.join(FLAGS.output_directory,'model.pt'))
+        wandb.log({'train/epoch': epoch_idx+1})
 
     model.load_state_dict(torch.load(os.path.join(FLAGS.output_directory,'model.pt'), map_location=torch.device(device))) # re-load best parameters
     return model
@@ -134,6 +162,10 @@ def evaluate_saved():
     print('WER:', test(model, testset, device))
 
 def main():
+    current_date = datetime.now().strftime("%Y%m%d")
+    FLAGS.run_name = f"{current_date}_{FLAGS.run_name}"
+    FLAGS.output_directory = os.path.join(FLAGS.output_directory, FLAGS.run_name)
+
     os.makedirs(FLAGS.output_directory, exist_ok=True)
     logging.basicConfig(handlers=[
             logging.FileHandler(os.path.join(FLAGS.output_directory, 'log.txt'), 'w'),

@@ -43,6 +43,8 @@ class Model(nn.Module):
     def __init__(self, num_features, num_outs, num_aux_outs=None):
         super().__init__()
 
+        self.model_kwargs = {name: getattr(FLAGS, name) for name in FLAGS}
+
         self.conv_blocks = nn.Sequential(
             ResBlock(8, FLAGS.model_size, 2),
             ResBlock(FLAGS.model_size, FLAGS.model_size, 2),
@@ -87,22 +89,30 @@ from mamba_ssm.models.mixer_seq_simple import create_block
 class MambaModel(nn.Module):
     def __init__(self, num_features, num_outs, num_aux_outs=None):
         super().__init__()
-        
-        num_layer = 4
-        num_state = 16
-        num_conv = 4
-        expand = 2
+
+        self.model_kwargs = {
+            'model_size': FLAGS.model_size,
+            'num_layers': 24,
+            'num_states': 16,
+            'num_convs': 4,
+            'expand': 2,
+        }
+
+        num_layer = self.model_kwargs['num_layers']
+        num_state = self.model_kwargs['num_states']
+        num_conv = self.model_kwargs['num_convs']
+        expand = self.model_kwargs['expand']
 
         # input in
         self.conv_blocks = nn.Sequential(
-            ResBlock(8, FLAGS.model_size, 2),
-            ResBlock(FLAGS.model_size, FLAGS.model_size, 2),
-            ResBlock(FLAGS.model_size, FLAGS.model_size, 2),
+            ResBlock(8, self.model_kwargs['model_size'], 2),
+            ResBlock(self.model_kwargs['model_size'], self.model_kwargs['model_size'], 2),
+            ResBlock(self.model_kwargs['model_size'], self.model_kwargs['model_size'], 2),
         )
-        self.w_raw_in = nn.Linear(FLAGS.model_size, FLAGS.model_size)
+        self.w_raw_in = nn.Linear(self.model_kwargs['model_size'], self.model_kwargs['model_size'])
 
         # mamba 
-        mamba_kwargs = {
+        block_kwargs = {
           'd_state': num_state,
           'd_conv': num_conv,
           'expand': expand,
@@ -112,18 +122,18 @@ class MambaModel(nn.Module):
             create_block(
                 layer_idx=i,
                 d_intermediate=0,
-                d_model=FLAGS.model_size,
+                d_model=self.model_kwargs['model_size'],
                 device='cuda',
-                ssm_cfg=mamba_kwargs,
+                ssm_cfg=block_kwargs,
             ) for i in range(num_layer)
         ])
 
         # output 
-        self.w_out = nn.Linear(FLAGS.model_size, num_outs)
+        self.w_out = nn.Linear(self.model_kwargs['model_size'], num_outs)
 
         self.has_aux_out = num_aux_outs is not None
         if self.has_aux_out:
-            self.w_aux = nn.Linear(FLAGS.model_size, num_aux_outs)
+            self.w_aux = nn.Linear(self.model_kwargs['model_size'], num_aux_outs)
 
     def forward(self, x_feat, x_raw, session_ids):
         # x shape is (batch, time, electrode)
